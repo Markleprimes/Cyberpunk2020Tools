@@ -2222,7 +2222,41 @@ ${damageLines}
     scheduleGMLocalNpcAccountSave();
   }
 
+  // One presence per GM tab. Register server-side cleanup before advertising.
+  let stopHostPresence = null;
+  function publishHostPresence(roomRef) {
+    const connected = roomRef.root.child('.info/connected');
+    const presence = roomRef.child('hostActive').push();
+    let stopped = false;
+    let revision = 0;
+    function report(error) {
+      if (!stopped) {
+        console.warn('Could not advertise the GM room.', error);
+        setGMStatus('Room open, but desktop join is unavailable. Check Firebase permissions.');
+      }
+    }
+    async function update(snapshot) {
+      const attempt = ++revision;
+      if (!snapshot.val() || stopped) return;
+      try {
+        await presence.onDisconnect().remove();
+        if (!stopped && attempt === revision) await presence.set(true);
+      } catch (error) { report(error); }
+    }
+    connected.on('value', update, report);
+    return () => {
+      stopped = true;
+      connected.off('value', update);
+      presence.remove().catch(error => console.warn('GM presence cleanup failed.', error));
+    };
+  }
+  function stopAdvertising() {
+    if (stopHostPresence) stopHostPresence();
+    stopHostPresence = null;
+  }
+
   function disconnectGMRoom() {
+    stopAdvertising();
     const previousRoomId = activeRoomId;
     if (activeRef && activeHandler) activeRef.off('value', activeHandler);
     if (activeEffectsRef && activeEffectsHandler) activeEffectsRef.off('value', activeEffectsHandler);
@@ -2347,7 +2381,10 @@ ${damageLines}
     setGMLastUpdated(null);
 
     activeRef = roomRef.child('players');
+    const playersRef = activeRef;
     activeHandler = (snapshot) => {
+      if (activeRef !== playersRef) return;
+      if (!stopHostPresence) stopHostPresence = publishHostPresence(roomRef);
       const data = snapshot.val();
       applyGMRoomData(roomId, data);
     };
@@ -2358,6 +2395,8 @@ ${damageLines}
     };
 
     activeRef.on('value', activeHandler, (error) => {
+      if (activeRef !== playersRef) return;
+      stopAdvertising();
       setGMStatus(`Firebase listen error: ${error.message}`);
       setGMStatusVisual('disconnected');
     });
